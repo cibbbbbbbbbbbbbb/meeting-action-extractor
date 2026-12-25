@@ -1,0 +1,1 @@
+{"description":"Paste meeting notes (Chinese/English) and extract action items and decisions as a Markdown checklist. Zero dependencies.","engines":{"node":">=18"},"license":"MIT","name":"meeting-action-extractor","private":true,"scripts":{"start":"python3 -m http.server 8000","test":"node --test"},"type":"module","version":"1.0.0"}

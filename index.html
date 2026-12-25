@@ -1,0 +1,190 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>會議行動項萃取工具 Meeting Action Extractor</title>
+<style>
+  :root { color-scheme: light dark; --accent: #2563eb; --border: #cbd5e1; --muted: #64748b; --error-bg: #fef2f2; --error: #b91c1c; }
+  @media (prefers-color-scheme: dark) { :root { --border: #334155; --muted: #94a3b8; --error-bg: #450a0a; --error: #fca5a5; } }
+  * { box-sizing: border-box; }
+  body { font-family: system-ui, -apple-system, "Noto Sans TC", sans-serif; margin: 0 auto; max-width: 880px; padding: 24px 16px 48px; line-height: 1.6; }
+  h1 { font-size: 1.5rem; margin: 0 0 4px; }
+  .subtitle { color: var(--muted); margin: 0 0 20px; }
+  label { font-weight: 600; display: block; margin: 16px 0 6px; }
+  textarea { width: 100%; padding: 10px; border: 1px solid var(--border); border-radius: 8px; font: inherit; background: transparent; color: inherit; }
+  #input { min-height: 220px; }
+  #markdown { min-height: 180px; font-family: ui-monospace, monospace; font-size: .9rem; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 12px; }
+  button { padding: 8px 16px; border-radius: 8px; border: 1px solid var(--border); background: transparent; color: inherit; font: inherit; cursor: pointer; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button:disabled { opacity: .45; cursor: not-allowed; }
+  input[type="date"] { padding: 7px; border: 1px solid var(--border); border-radius: 8px; background: transparent; color: inherit; font: inherit; }
+  .error { display: none; background: var(--error-bg); color: var(--error); border: 1px solid var(--error); border-radius: 8px; padding: 10px 14px; margin-top: 12px; }
+  .empty { border: 1px dashed var(--border); border-radius: 8px; padding: 24px; text-align: center; color: var(--muted); margin-top: 20px; }
+  table { width: 100%; border-collapse: collapse; margin-top: 8px; }
+  th, td { border-bottom: 1px solid var(--border); text-align: left; padding: 8px; vertical-align: top; }
+  .stats { color: var(--muted); margin-top: 16px; }
+  .hint { color: var(--muted); font-size: .9rem; }
+  code { font-family: ui-monospace, monospace; }
+</style>
+</head>
+<body>
+<h1>會議行動項萃取工具</h1>
+<p class="subtitle">Meeting Action Extractor — 貼上會議逐字稿／筆記（中英皆可），自動萃取行動項（負責人、期限、待辦內容）與決議事項，產生 Markdown 清單。所有處理都在你的瀏覽器內完成，文字不會送到任何伺服器。</p>
+
+<label for="input">會議逐字稿／筆記</label>
+<textarea id="input" placeholder="例如：&#10;決議：下週先上線 MVP。&#10;王小明負責整理訪談摘要，期限：2026-12-30&#10;Bob will prepare the demo slides by Friday"></textarea>
+
+<div class="row">
+  <button id="extract" class="primary" type="button">萃取行動項</button>
+  <button id="sample" type="button">載入範例資料</button>
+  <button id="clear" type="button">清空</button>
+  <label for="refdate" style="margin:0;font-weight:400">相對期限的基準日</label>
+  <input id="refdate" type="date">
+</div>
+<p class="hint">「明天／週五／tomorrow／Friday」等相對期限會以基準日換算成實際日期；預設為今天。</p>
+
+<div id="error" class="error" role="alert"></div>
+
+<div id="empty" class="empty">尚未萃取。貼上筆記後按「萃取行動項」，或先「載入範例資料」看看效果。</div>
+
+<section id="results" hidden>
+  <p id="stats" class="stats"></p>
+  <h2>行動項</h2>
+  <div id="actions"></div>
+  <h2>決議事項</h2>
+  <div id="decisions"></div>
+  <label for="markdown">Markdown 清單（可複製／下載）</label>
+  <textarea id="markdown" readonly></textarea>
+  <div class="row">
+    <button id="copy" type="button">複製 Markdown</button>
+    <button id="download" type="button">下載 .md 檔</button>
+    <span id="copy-status" class="hint" role="status"></span>
+  </div>
+</section>
+
+<script type="module">
+import { extractActions, toMarkdown, SAMPLE_TEXT } from "./src/actions.js";
+
+const $ = (id) => document.getElementById(id);
+const input = $("input"), errorBox = $("error"), empty = $("empty"), results = $("results");
+
+// Default reference date = today (local), as YYYY-MM-DD.
+const now = new Date();
+$("refdate").value = [now.getFullYear(), String(now.getMonth() + 1).padStart(2, "0"), String(now.getDate()).padStart(2, "0")].join("-");
+
+function showError(message) {
+  errorBox.textContent = message;
+  errorBox.style.display = message ? "block" : "none";
+}
+
+function renderActions(actions) {
+  const box = $("actions");
+  box.replaceChildren();
+  if (actions.length === 0) {
+    const p = document.createElement("p");
+    p.className = "hint";
+    p.textContent = "沒有萃取到行動項。可以試著用「王小明負責…，期限：…」「TODO: …」「Bob will … by Friday」這類寫法，或一行一項。";
+    box.append(p);
+    return;
+  }
+  const table = document.createElement("table");
+  const head = document.createElement("tr");
+  for (const label of ["待辦內容", "負責人", "期限"]) {
+    const th = document.createElement("th");
+    th.textContent = label;
+    head.append(th);
+  }
+  table.append(head);
+  for (const a of actions) {
+    const tr = document.createElement("tr");
+    for (const value of [a.task, a.owner || "未指派", a.deadline || "未定"]) {
+      const td = document.createElement("td");
+      td.textContent = value; // textContent: pasted text is never interpreted as HTML
+      tr.append(td);
+    }
+    table.append(tr);
+  }
+  box.append(table);
+}
+
+function renderDecisions(decisions) {
+  const box = $("decisions");
+  box.replaceChildren();
+  if (decisions.length === 0) {
+    const p = document.createElement("p");
+    p.className = "hint";
+    p.textContent = "沒有萃取到決議事項。用「決議：…」或「Decision: …」開頭的行會被列在這裡。";
+    box.append(p);
+    return;
+  }
+  const ul = document.createElement("ul");
+  for (const d of decisions) {
+    const li = document.createElement("li");
+    li.textContent = d.text;
+    ul.append(li);
+  }
+  box.append(ul);
+}
+
+function runExtract() {
+  showError("");
+  $("copy-status").textContent = "";
+  if (!input.value.trim()) {
+    results.hidden = true;
+    empty.hidden = false;
+    showError("請先貼上會議逐字稿／筆記，或按「載入範例資料」。");
+    input.focus();
+    return;
+  }
+  let result;
+  try {
+    result = extractActions(input.value, { referenceDate: $("refdate").value || undefined });
+  } catch (err) {
+    results.hidden = true;
+    empty.hidden = false;
+    showError("萃取失敗：" + err.message);
+    return;
+  }
+  empty.hidden = true;
+  results.hidden = false;
+  $("stats").textContent = `共萃取 ${result.actions.length} 個行動項、${result.decisions.length} 個決議事項（重複項已自動去除）。`;
+  renderActions(result.actions);
+  renderDecisions(result.decisions);
+  $("markdown").value = toMarkdown(result);
+}
+
+$("extract").addEventListener("click", runExtract);
+$("sample").addEventListener("click", () => { input.value = SAMPLE_TEXT; runExtract(); });
+$("clear").addEventListener("click", () => {
+  input.value = "";
+  $("markdown").value = "";
+  results.hidden = true;
+  empty.hidden = false;
+  showError("");
+  input.focus();
+});
+$("copy").addEventListener("click", async () => {
+  const md = $("markdown");
+  try {
+    await navigator.clipboard.writeText(md.value);
+    $("copy-status").textContent = "已複製到剪貼簿。";
+  } catch {
+    md.select();
+    document.execCommand("copy");
+    $("copy-status").textContent = "已複製到剪貼簿。";
+  }
+});
+$("download").addEventListener("click", () => {
+  const blob = new Blob([$("markdown").value], { type: "text/markdown;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = "meeting-action-items.md";
+  a.click();
+  URL.revokeObjectURL(url);
+});
+</script>
+</body>
+</html>
